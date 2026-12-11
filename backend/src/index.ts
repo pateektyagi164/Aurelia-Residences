@@ -67,6 +67,38 @@ async function sendViaResendApi(params: {
   }
 }
 
+async function sendViaBrevoApi(params: {
+  fromEmail: string;
+  fromName: string;
+  to: string;
+  replyTo?: string;
+  subject: string;
+  html: string;
+}) {
+  const apiKey = process.env.BREVO_API_KEY;
+  if (!apiKey) throw new Error("BREVO_API_KEY is not set.");
+
+  const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: {
+      "api-key": apiKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      sender: { email: params.fromEmail, name: params.fromName },
+      to: [{ email: params.to }],
+      replyTo: params.replyTo ? { email: params.replyTo } : undefined,
+      subject: params.subject,
+      htmlContent: params.html,
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Brevo API error (${res.status}): ${errText}`);
+  }
+}
+
 function buildSalesEmailHtml(payload: {
   name: string;
   email: string;
@@ -185,7 +217,31 @@ export const app = new Elysia()
         const visitorSubject = "Aurelia Residences — Private Viewing Confirmation";
         const visitorHtml = buildVisitorConfirmationHtml(payload);
 
-        if (process.env.RESEND_API_KEY) {
+        if (process.env.BREVO_API_KEY) {
+          const senderEmail =
+            process.env.BREVO_SENDER_EMAIL ??
+            process.env.SMTP_USER ??
+            process.env.SALES_EMAIL!;
+          const salesEmail = process.env.SALES_EMAIL ?? senderEmail;
+
+          await Promise.all([
+            sendViaBrevoApi({
+              fromEmail: senderEmail,
+              fromName: "Aurelia Residences",
+              to: salesEmail,
+              replyTo: payload.email,
+              subject: salesSubject,
+              html: salesHtml,
+            }),
+            sendViaBrevoApi({
+              fromEmail: senderEmail,
+              fromName: "Aurelia Residences",
+              to: payload.email,
+              subject: visitorSubject,
+              html: visitorHtml,
+            }),
+          ]);
+        } else if (process.env.RESEND_API_KEY) {
           const fromAddress =
             process.env.SMTP_FROM ?? "Aurelia Residences <onboarding@resend.dev>";
           const salesEmail =
