@@ -1,0 +1,11 @@
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies & build artifacts
+node_modules/
+.next/
+dist/
+out/
+.DS_Store
