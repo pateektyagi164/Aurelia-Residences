@@ -30,7 +30,41 @@ function createTransporter() {
     port,
     secure: port === 465,
     auth: { user, pass },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
   });
+}
+
+async function sendViaResendApi(params: {
+  from: string;
+  to: string;
+  replyTo?: string;
+  subject: string;
+  html: string;
+}) {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) throw new Error("RESEND_API_KEY is not set.");
+
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from: params.from,
+      to: [params.to],
+      reply_to: params.replyTo,
+      subject: params.subject,
+      html: params.html,
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Resend API error (${res.status}): ${errText}`);
+  }
 }
 
 function buildSalesEmailHtml(payload: {
@@ -136,12 +170,6 @@ export const app = new Elysia()
     "/api/book-viewing",
     async ({ body, set }) => {
       try {
-        const transporter = createTransporter();
-        const fromAddress =
-          process.env.SMTP_FROM ??
-          `Aurelia Residences <${process.env.SMTP_USER}>`;
-        const salesEmail = process.env.SALES_EMAIL ?? process.env.SMTP_USER!;
-
         const payload = {
           name: body.name.trim(),
           email: body.email.trim(),
@@ -152,21 +180,55 @@ export const app = new Elysia()
           floor: body.floor?.trim(),
         };
 
-        await Promise.all([
-          transporter.sendMail({
-            from: fromAddress,
-            to: salesEmail,
-            replyTo: payload.email,
-            subject: `Private Viewing Inquiry — ${payload.name}${payload.unit ? ` (${payload.unit})` : ""}`,
-            html: buildSalesEmailHtml(payload),
-          }),
-          transporter.sendMail({
-            from: fromAddress,
-            to: payload.email,
-            subject: "Aurelia Residences — Private Viewing Confirmation",
-            html: buildVisitorConfirmationHtml(payload),
-          }),
-        ]);
+        const salesSubject = `Private Viewing Inquiry — ${payload.name}${payload.unit ? ` (${payload.unit})` : ""}`;
+        const salesHtml = buildSalesEmailHtml(payload);
+        const visitorSubject = "Aurelia Residences — Private Viewing Confirmation";
+        const visitorHtml = buildVisitorConfirmationHtml(payload);
+
+        if (process.env.RESEND_API_KEY) {
+          const fromAddress =
+            process.env.SMTP_FROM ?? "Aurelia Residences <onboarding@resend.dev>";
+          const salesEmail =
+            process.env.SALES_EMAIL ?? process.env.SMTP_USER ?? "onboarding@resend.dev";
+
+          await Promise.all([
+            sendViaResendApi({
+              from: fromAddress,
+              to: salesEmail,
+              replyTo: payload.email,
+              subject: salesSubject,
+              html: salesHtml,
+            }),
+            sendViaResendApi({
+              from: fromAddress,
+              to: payload.email,
+              subject: visitorSubject,
+              html: visitorHtml,
+            }),
+          ]);
+        } else {
+          const transporter = createTransporter();
+          const fromAddress =
+            process.env.SMTP_FROM ??
+            `Aurelia Residences <${process.env.SMTP_USER}>`;
+          const salesEmail = process.env.SALES_EMAIL ?? process.env.SMTP_USER!;
+
+          await Promise.all([
+            transporter.sendMail({
+              from: fromAddress,
+              to: salesEmail,
+              replyTo: payload.email,
+              subject: salesSubject,
+              html: salesHtml,
+            }),
+            transporter.sendMail({
+              from: fromAddress,
+              to: payload.email,
+              subject: visitorSubject,
+              html: visitorHtml,
+            }),
+          ]);
+        }
 
         return {
           success: true,
